@@ -1,0 +1,192 @@
+import logging.config
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from telegram_bot.api.endpoints.faceitClient import req_actual_nickname, req_elo, req_last_matches, req_faceit_avatar, req_last_match, req_total_matches
+from telegram_bot.api.endpoints.stats import calculate_average_stats
+from telegram_bot.api.endpoints.faceitAnalyser import req_elo_max
+from telegram_bot.api.endpoints.rankPlayer import get_rank
+
+from telegram_bot.db.crud import get_user_info, update_user, check_player_exists, update_player, check_last_match, get_player_info, get_random_player, log_event
+
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+
+def create_menu_markup():
+    menu_markup = InlineKeyboardMarkup(row_width=1)
+
+    menu_markup.add(
+            InlineKeyboardButton("Комментарии", callback_data="comments"),
+            InlineKeyboardButton("Оценить", callback_data="evaluate"),
+            InlineKeyboardButton("➡", callback_data="next")
+    )
+    return menu_markup
+
+menu_markup = create_menu_markup()
+
+def register_handlers(bot):
+    def scroll_players_handler(chat_id):
+        user = get_user_info(chat_id)
+        
+        player_id = get_random_player()
+        
+        # Проверка: если нет игроков в базе
+        if player_id is None:
+            bot.send_message(
+                chat_id,
+                f'❌ В базе данных пока нет игроков. Добавьте первого игрока через поиск!'
+            )
+            return
+        
+        update_user(chat_id, player_id=player_id)
+        
+        user = get_user_info(chat_id)
+        
+        nickname_actual = req_actual_nickname(user.player_id)
+        
+        # Проверка: если не удалось получить актуальный никнейм
+        if nickname_actual is None:
+            bot.send_message(
+                chat_id,
+                f'❌ Не удалось получить данные об игроке. Возможно, профиль удален или скрыт.'
+            )
+            return
+        
+        last_match = req_last_match(player_id)
+
+        if last_match is None:
+            bot.send_message(
+                chat_id,
+                f'❌ Это какой то абрыган, он не играет.'
+            )
+            return    
+    
+        if check_player_exists(user.player_id) and check_last_match(user.player_id, last_match):
+            player = get_player_info(user.player_id)
+            
+            avg_kills = player.avg_kills
+            avg_deaths = player.avg_deaths
+            avg_assists = player.avg_assists
+            kd = player.kd
+            kr = player.kr
+            adr = player.adr
+            hs = player.hs
+            elo = player.elo
+            avatar = player.avatar
+            elo_max = player.elo_max
+            total_matches = player.total_matches
+            rank_facbam = player.rank_facbam
+        else:
+            elo = req_elo(nickname_actual)
+            
+            # Проверка: если не удалось получить elo
+            if elo == 0:
+                bot.send_message(
+                    chat_id,
+                    f'❌ Не удалось получить данные о рейтинге игрока. Возможно, профиль не имеет CS2 статистики.'
+                )
+                return
+        
+            bot.send_message(
+                chat_id,
+                'Скоро будет готов результат. В среднем это занимает максимум 20 секунд.' 
+            )
+            
+            total_matches = req_total_matches(player_id)
+            matches = req_last_matches(player_id, 30)
+            
+            # Проверка: если нет матчей
+            if not matches:
+                bot.send_message(
+                    chat_id,
+                    f'❌ Не удалось найти матчи игрока {nickname_actual}. Возможно, игрок не играл в CS2 или профиль скрыт.'
+                )
+                return
+
+            avg_kills, avg_deaths, avg_assists, kd, kr, adr, hs = calculate_average_stats(matches)
+            avatar = req_faceit_avatar(nickname_actual)
+            elo_max = req_elo_max(player_id)
+            
+            update_player(
+                player_id, 
+                nickname=nickname_actual, 
+                last_match=last_match, 
+                avatar=avatar, 
+                elo=elo, 
+                avg_kills=avg_kills, 
+                avg_deaths=avg_deaths, 
+                avg_assists=avg_assists, 
+                kd=kd, 
+                kr=kr, 
+                adr=adr, 
+                hs=hs,
+                elo_max=elo_max,
+                total_matches=total_matches
+            )
+            
+            player = get_player_info(user.player_id)
+            
+            if player.change_rank == 1:
+                rank_facbam, change_rank = get_rank(player.avg_kills, player.kd, player.adr, player.rank_facbam)
+                if change_rank:
+                    update_player(
+                        player_id, 
+                        rank_facbam=rank_facbam
+                    )
+            
+                    player = get_player_info(user.player_id)
+            
+            rank_facbam = player.rank_facbam
+            
+        if avatar:                    
+            bot.send_photo(
+                chat_id=chat_id,
+                photo=avatar, 
+                caption=f'Никнейм: {nickname_actual}\nАктуальное elo: {elo}\nK/D/A: {avg_kills}/{avg_deaths}/{avg_assists}\nKD: {kd}\nKR: {kr}\nADR: {adr}\nHS%: {hs}\nМаксимальое elo: {elo_max}\nОбщее кол-во матчей: {total_matches}\n\nОценка пользователей facbam: {player.rating} ({player.count_rating} кол-во оценок)\n\nЗвание: {rank_facbam}',
+                reply_markup=menu_markup
+            )
+        else:
+            bot.send_message(
+                chat_id,
+                f'Никнейм: {nickname_actual}\nАктуальное elo: {elo}\nK/D/A: {avg_kills}/{avg_deaths}/{avg_assists}\nKD: {kd}\nKR: {kr}\nADR: {adr}\nHS%: {hs}\nМаксимальое elo: {elo_max}\nОбщее кол-во матчей: {total_matches}\n\nОценка пользователей facbam: {player.rating} ({player.count_rating} кол-во оценок)\n\nЗвание: {rank_facbam}',
+                reply_markup=menu_markup
+            )
+
+    # Когда message.text == "Скролл игроков"
+    @bot.message_handler(func=lambda message: message.text == "Скролл игроков")
+    def handle_scroll_message(message):
+        logger.info(f"Received message: {message.text} from chat {message.chat.id} ({message.from_user.username})")
+        
+        user = get_user_info(message.chat.id)
+        
+        log_event(
+            chat_id=user.chat_id,
+            username=message.from_user.username,
+            event_type="message",
+            event_name="Скролл игроков"
+        )
+        
+        scroll_players_handler(chat_id=user.chat_id)
+
+
+    # Когда call.data == "next"
+    @bot.callback_query_handler(func=lambda call: call.data == "next")
+    def handle_scroll_callback(call):
+        logger.info(f"Received message: {call.message.text} from chat {call.message.chat.id} ({call.from_user.username})")
+        
+        user = get_user_info(call.message.chat.id)
+                
+        log_event(
+            chat_id=user.chat_id,
+            username=call.from_user.username,
+            event_type="button",
+            event_name="next"
+        )
+        
+        scroll_players_handler(chat_id=user.chat_id,)
+
+        bot.answer_callback_query(call.id)

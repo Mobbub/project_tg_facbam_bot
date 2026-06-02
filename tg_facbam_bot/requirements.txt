@@ -1,0 +1,8 @@
+omegaconf==2.3.0
+PyMySQL==1.1.1
+pyTelegramBotAPI==4.33.0
+python-dotenv==1.2.2
+Requests==2.34.2
+SQLAlchemy==2.0.33
+tls_client==1.0.1
+cryptography==45.0.0
